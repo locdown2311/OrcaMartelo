@@ -911,13 +911,14 @@ def load_camera_setting():
         return
     mode = str(entry.get("mode") or "auto")
     telemetry["camera_mode"] = mode
+    telemetry["snapshot_direct"] = bool(entry.get("snapshot_direct"))
     telemetry["saved_camera_url"] = str(entry.get("url") or "").strip()
     telemetry["custom_camera_url"] = telemetry["saved_camera_url"] if mode in CUSTOM_CAMERA_MODES else ""
 
 
 def save_camera_setting(mode, url):
     data = _read_camera_settings()
-    data[PRINTER_IP] = {"mode": mode, "url": url}
+    data[PRINTER_IP] = {"mode": mode, "url": url, "snapshot_direct": bool(telemetry.get("snapshot_direct"))}
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = CAMERA_SETTINGS_FILE + ".tmp"
@@ -959,25 +960,37 @@ def capture_camera_jpeg():
             except Exception:
                 pass
         raise ValueError(f"Could not read a picture from the camera at {custom}")
-    # Any other custom camera is read as it is set: /camera relays only HTTP streams. The Direct mode,
-    # chosen for a camera the shared stream does not suit, is read as the Device tab plays it.
-    if custom and not custom.startswith("http"):
-        url = custom
-    elif not custom and telemetry.get("camera_mode") == "direct":
-        url = f"http://127.0.0.1:{HTTP_PORT}/camera?direct=1"
-    else:
-        url = f"http://127.0.0.1:{HTTP_PORT}/camera"
     if not telemetry.get("connected") and not custom:
         raise ValueError("The printer is not connected")
-    try:
-        answer = slicer_call("camera_snapshot", {"url": url}, SNAPSHOT_TIMEOUT)
-    except ValueError:
+    shared = f"http://127.0.0.1:{HTTP_PORT}/camera"
+    direct = shared + "?direct=1"
+    if custom:
+        # Any other custom camera is read as it is set: /camera relays only HTTP streams.
+        urls = [shared if custom.startswith("http") else custom]
+    elif telemetry.get("camera_mode") == "direct" or telemetry.get("snapshot_direct"):
+        urls = [direct]
+    else:
+        # A camera the shared stream does not suit, such as the Kobra X's, is read directly; the
+        # printer remembers it, so later pictures go there first.
+        urls = [shared, direct]
+    answer, error = None, None
+    for url in urls:
+        try:
+            answer = slicer_call("camera_snapshot", {"url": url}, SNAPSHOT_TIMEOUT)
+        except ValueError as e:
+            error = e
+            continue
+        if url == direct and not telemetry.get("snapshot_direct"):
+            telemetry["snapshot_direct"] = True
+            save_camera_setting(telemetry.get("camera_mode") or "auto", telemetry.get("saved_camera_url") or "")
+        break
+    if answer is None:
         # The native camera failed: an MJPEG camera on the printer may still answer.
         mjpeg = find_mjpeg_camera()
         data = _jpeg_from_stream(mjpeg.replace("action=stream", "action=snapshot")) if mjpeg else None
         if data:
             return data
-        raise
+        raise error
     try:
         data = base64.b64decode(answer.get("jpeg_base64", ""), validate=True)
     except ValueError:

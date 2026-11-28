@@ -16,6 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orcamartelo_mcp  # noqa: E402
 
 BRIDGE_URL = os.environ.get("ORCAMARTELO_MCP_URL", "http://127.0.0.1:18988/mcp")
+# A tool may wait for the camera, a confirmation, a slice or the send dialog: up to the longest of them,
+# slicing a plate then sending it (about 25 minutes). An unreachable bridge still fails at once.
+CALL_TIMEOUT = 1800
 
 
 def forward(line):
@@ -25,7 +28,7 @@ def forward(line):
         "Accept": "application/json, text/event-stream",
     })
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=CALL_TIMEOUT) as response:
             return response.read().decode("utf-8").strip()
     except urllib.error.HTTPError as e:
         # The bridge answers JSON-RPC errors with a body; anything else means it is not an MCP bridge.

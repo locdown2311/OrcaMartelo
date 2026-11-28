@@ -247,6 +247,28 @@ class SnapshotTests(unittest.TestCase):
         thread.join()
         self.assertTrue(urls[0].endswith("/camera?direct=1"))
 
+    def test_a_camera_the_shared_stream_does_not_suit_is_read_directly_from_then_on(self):
+        daemon.telemetry.update({"custom_camera_url": "", "connected": True})
+        urls = []
+
+        def answer(request):
+            urls.append(request["args"]["url"])
+            if request["args"]["url"].endswith("?direct=1"):
+                return {"ok": True, "result": {"jpeg_base64": base64.b64encode(JPEG).decode()}}
+            return {"ok": False, "error": "no frame from the camera"}
+
+        slicer = Slicer(answer)
+        self.addCleanup(slicer.close)
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(daemon, "CAMERA_SETTINGS_FILE", os.path.join(tmp, "camera.json")), \
+             mock.patch.dict(daemon.telemetry, {"camera_mode": "auto", "snapshot_direct": False}):
+            self.assertFalse(self.snapshot()["isError"])
+            self.assertFalse(self.snapshot()["isError"])
+            daemon.telemetry["snapshot_direct"] = False
+            daemon.load_camera_setting()
+            self.assertTrue(daemon.telemetry["snapshot_direct"])
+        self.assertEqual([u.endswith("?direct=1") for u in urls], [False, True, True])
+
     def test_each_picture_is_also_saved_as_a_file(self):
         daemon.telemetry.update({"custom_camera_url": "", "connected": True})
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(daemon, "SNAPSHOT_DIR", tmp), \
