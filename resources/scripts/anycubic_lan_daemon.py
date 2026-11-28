@@ -959,8 +959,14 @@ def capture_camera_jpeg():
             except Exception:
                 pass
         raise ValueError(f"Could not read a picture from the camera at {custom}")
-    # Any other custom camera is read as it is set: /camera relays only HTTP streams.
-    url = custom if custom and not custom.startswith("http") else f"http://127.0.0.1:{HTTP_PORT}/camera"
+    # Any other custom camera is read as it is set: /camera relays only HTTP streams. The Direct mode,
+    # chosen for a camera the shared stream does not suit, is read as the Device tab plays it.
+    if custom and not custom.startswith("http"):
+        url = custom
+    elif not custom and telemetry.get("camera_mode") == "direct":
+        url = f"http://127.0.0.1:{HTTP_PORT}/camera?direct=1"
+    else:
+        url = f"http://127.0.0.1:{HTTP_PORT}/camera"
     if not telemetry.get("connected") and not custom:
         raise ValueError("The printer is not connected")
     try:

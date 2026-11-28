@@ -231,6 +231,22 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((image["type"], image["mimeType"]), ("image", "image/jpeg"))
         self.assertEqual(base64.b64decode(image["data"]), JPEG)
 
+    def test_the_direct_mode_takes_the_picture_from_the_direct_stream(self):
+        daemon.telemetry.update({"custom_camera_url": "", "connected": True})
+        urls = []
+
+        def slicer():
+            request = daemon.wait_slicer_request(timeout=5)
+            urls.append(request["args"]["url"])
+            daemon.deliver_slicer_result(request["id"], {"ok": True, "result": {"jpeg_base64": base64.b64encode(JPEG).decode()}})
+
+        thread = threading.Thread(target=slicer)
+        thread.start()
+        with mock.patch.dict(daemon.telemetry, {"camera_mode": "direct"}):
+            self.snapshot()
+        thread.join()
+        self.assertTrue(urls[0].endswith("/camera?direct=1"))
+
     def test_each_picture_is_also_saved_as_a_file(self):
         daemon.telemetry.update({"custom_camera_url": "", "connected": True})
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(daemon, "SNAPSHOT_DIR", tmp), \
