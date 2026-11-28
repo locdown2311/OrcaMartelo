@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -152,6 +153,8 @@ constexpr int SLICE_POLL_MS = 500;
 constexpr int SLICE_MAX_TICKS = 15 * 60 * 1000 / SLICE_POLL_MS;
 // How long slicing may take to start after the slice event before a plate with no result counts as failed.
 constexpr int SLICE_START_TICKS = 6;
+// How long a printer switch waits so the bridge it replaces can relay its answer.
+constexpr int SWITCH_DELAY_MS = 1500;
 
 json ok(json result) { return {{"ok", true}, {"result", std::move(result)}}; }
 json failed(const std::string &error) { return {{"ok", false}, {"error", error}}; }
@@ -247,6 +250,22 @@ json slicer_state()
     state["plates"]        = list;
     state["current_plate"] = plates.get_curr_plate_index() + 1;
     return state;
+}
+
+json list_printers()
+{
+    std::string active_host;
+    if (const auto *host = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionString>("print_host"))
+        active_host = host->value;
+    json printers = json::array();
+    for (const AnycubicPrinterListEntry &printer :
+         build_anycubic_printer_list(anycubic_printer_candidates(), active_host, anycubic_lan_bridge_host()))
+        printers.push_back({{"name", printer.preset_name},
+                            {"model", printer.model_name},
+                            {"host", printer.host},
+                            {"connected", printer.monitored},
+                            {"selected_in_slicer", printer.selected}});
+    return ok({{"printers", printers}});
 }
 
 json list_presets(const json &args)
@@ -491,6 +510,9 @@ wxString confirm_question(const json &a)
         return format_wxstr(_L("Start printing %1%."), text("file"));
     if (action == "clear_plate")
         return _L("Delete every object of the project.");
+    if (action == "select_printer")
+        // TRN %1% is the name of a printer preset.
+        return format_wxstr(_L("Connect the Device tab and the AI tools to the printer %1%."), text("printer"));
     return {};
 }
 
@@ -590,6 +612,8 @@ void AnycubicMcpBridge::run(long long id, const std::string &kind, const json &a
         return take_snapshot(id, args.value("url", std::string()));
     if (kind == "slice" || kind == "send_plate")
         return start_slice(id, args, kind == "send_plate");
+    if (kind == "select_printer")
+        return select_printer(id, args.value("name", std::string()));
     json result;
     try {
         if (kind == "confirm")
@@ -600,6 +624,8 @@ void AnycubicMcpBridge::run(long long id, const std::string &kind, const json &a
             result = plate_filaments(args);
         else if (kind == "get_state")
             result = ok(slicer_state());
+        else if (kind == "list_printers")
+            result = list_printers();
         else if (kind == "list_presets")
             result = list_presets(args);
         else if (kind == "select_preset")
@@ -623,6 +649,24 @@ void AnycubicMcpBridge::run(long long id, const std::string &kind, const json &a
     }
     if (*m_alive)
         answer(id, result);
+}
+
+void AnycubicMcpBridge::select_printer(long long id, const std::string &name)
+{
+    const auto selection = choose_anycubic_printer(anycubic_printer_candidates(), name, false);
+    if (!selection)
+        return answer(id, failed("No Anycubic printer named " + name + "; list_printers lists them"));
+    if (selection->host == anycubic_lan_bridge_host())
+        return answer(id, ok({{"printer", name}, {"status", "already connected"}}));
+    answer(id, ok({{"printer", name}, {"status", "switching"}}));
+    // The bridge serving this request is the one replaced: it relays the answer first.
+    std::thread([alive = m_alive, host = selection->host]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(SWITCH_DELAY_MS));
+        wxGetApp().CallAfter([alive, host]() {
+            if (*alive)
+                activate_anycubic_lan_bridge(host);
+        });
+    }).detach();
 }
 
 void AnycubicMcpBridge::start_slice(long long id, const json &args, bool send)

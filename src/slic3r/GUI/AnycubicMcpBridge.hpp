@@ -34,6 +34,8 @@ private:
     // Slices a plate when needed and answers its estimate, or sends it to the printer when send is set.
     void start_slice(long long id, const nlohmann::json &args, bool send);
     void check_slice();
+    // Connects the bridge, the Device tab and so MCP to another Anycubic printer preset.
+    void select_printer(long long id, const std::string &name);
 
     wxTimer                           m_retry;
     wxTimer                           m_slice_timer;

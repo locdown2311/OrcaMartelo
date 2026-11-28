@@ -1785,6 +1785,7 @@
             sendToSlicer(payload.command || payload.method || "", payload.data || {}, payload.id || payload.sequence_id || "");
         }
 
+        let lastPrinterListRefresh = 0;
         function requestPrinterList() {
             const stored = readStoredPrinters();
             if (stored.length) renderPrinterList(stored);
@@ -2240,7 +2241,7 @@
             return fetch("http://127.0.0.1:18988/control", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "set_camera_url", url: customCameraUrl() })
+                body: JSON.stringify({ action: "set_camera_url", url: customCameraUrl(), mode: camSetting("orca_ac_cam_preset") || "auto" })
             }).catch(e => console.warn("set_camera_url backend notify:", e));
         }
         // The stream URL for the camera mode chosen in the camera settings.
@@ -3631,7 +3632,14 @@
                 if (res.ok) {
                     const data = await res.json();
                     const monitored = configuredPrinters.find(printer => printer.preset_name === monitoredPresetName);
-                    if (monitored && data.ip && String(data.ip) !== String(monitored.host)) return;
+                    if (monitored && data.ip && String(data.ip) !== String(monitored.host)) {
+                        // The bridge was connected to another printer, from MCP: show that one.
+                        if (Date.now() - lastPrinterListRefresh > 5000) {
+                            lastPrinterListRefresh = Date.now();
+                            requestPrinterList();
+                        }
+                        return;
+                    }
 
                     if (data.ip) {
                         printerIP = data.ip;

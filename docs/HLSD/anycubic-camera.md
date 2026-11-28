@@ -31,7 +31,7 @@ Some printers serve an MJPEG camera beside or instead of the native one, such as
 
 A custom URL from the Device tab's camera settings (typically MJPEG) is relayed to each viewer separately, with the same timeouts. MJPEG servers handle many clients.
 
-The camera settings (mode and custom URL) are saved per printer, keyed by its preset name in the Device tab's printer list. Monitoring another printer applies its settings and sends its custom URL to the bridge, which keeps only the current one and forgets it when it restarts; the player sends it again when `/status` shows the bridge lost it, so MCP snapshots read the right camera. A printer with no saved settings uses Auto.
+The camera settings (mode and custom URL) are saved per printer, keyed by its preset name in the Device tab's printer list. Monitoring another printer applies its settings and sends them to the bridge. The bridge keeps its own copy by printer address in `camera_settings.json` in the data folder and applies it when it starts, so a bridge started for a printer, from the slicer or from MCP, uses that printer's camera before the Device tab is opened. The player sends the settings again when `/status` shows the bridge holds others. A printer with no saved settings uses Auto.
 
 ## The Device tab player
 

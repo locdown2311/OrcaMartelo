@@ -414,6 +414,8 @@ public:
             return;
         }
         if (method == "get_anycubic_printers") {
+            // The bridge may have been restarted for another printer, from MCP: its token is new.
+            inject_bridge_token();
             sync_printers_to_webview(request_id);
             return;
         }
@@ -525,29 +527,6 @@ public:
     }
 
 private:
-    std::vector<AnycubicPrinterCandidate> printer_candidates() const
-    {
-        std::vector<AnycubicPrinterCandidate> candidates;
-        if (wxGetApp().preset_bundle == nullptr)
-            return candidates;
-
-        const std::string selected_name = wxGetApp().preset_bundle->printers.get_edited_preset().name;
-        for (const Preset& preset : wxGetApp().preset_bundle->printers.get_presets()) {
-            const auto* host_type = preset.config.option<ConfigOptionEnum<PrintHostType>>("host_type");
-            const auto* host = preset.config.option<ConfigOptionString>("print_host");
-            if (host_type == nullptr || host == nullptr)
-                continue;
-
-            const auto* model = preset.config.option<ConfigOptionString>("printer_model");
-            candidates.push_back({preset.name,
-                                  model == nullptr ? std::string{} : model->value,
-                                  host_type->value == htAnycubic ? "anycubic" : "other",
-                                  host->value,
-                                  preset.name == selected_name});
-        }
-        return candidates;
-    }
-
     void sync_printers_to_webview(const std::string& request_id = "")
     {
         std::string active_host;
@@ -557,7 +536,7 @@ private:
 
         json items = json::array();
         for (const AnycubicPrinterListEntry& printer : build_anycubic_printer_list(
-                 printer_candidates(), active_host, anycubic_lan_bridge_host())) {
+                 anycubic_printer_candidates(), active_host, anycubic_lan_bridge_host())) {
             items.push_back({{"preset_name", printer.preset_name},
                              {"name", printer.preset_name},
                              {"model", printer.model_name.empty() ? "Anycubic Printer" : printer.model_name},
@@ -572,7 +551,7 @@ private:
 
     void select_printer(const std::string& request_id, const std::string& preset_name, bool make_active)
     {
-        const std::vector<AnycubicPrinterCandidate> candidates = printer_candidates();
+        const std::vector<AnycubicPrinterCandidate> candidates = anycubic_printer_candidates();
         const auto selection = choose_anycubic_printer(candidates, preset_name, make_active);
         const char* method = make_active ? "activate_anycubic_printer" : "monitor_anycubic_printer";
         if (!selection) {

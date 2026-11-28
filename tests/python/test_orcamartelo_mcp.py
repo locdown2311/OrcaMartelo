@@ -274,6 +274,77 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["content"][0]["data"]), JPEG)
 
 
+class CameraSettingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = os.path.join(tmp.name, "camera_settings.json")
+        for patch in (mock.patch.object(daemon, "CAMERA_SETTINGS_FILE", self.file),
+                      mock.patch.object(daemon, "DATA_DIR", tmp.name),
+                      mock.patch.dict(daemon.telemetry, {"custom_camera_url": "", "camera_mode": None, "saved_camera_url": None})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_printers_camera_setting_is_kept_for_its_next_bridge(self):
+        url = "http://printer:8080/?action=stream"
+        daemon.perform_control({"action": "set_camera_url", "url": url, "mode": "mjpeg_8080"})
+        daemon.telemetry.update({"custom_camera_url": "", "camera_mode": None})
+        daemon.load_camera_setting()
+        self.assertEqual(daemon.telemetry["custom_camera_url"], url)
+
+    def test_a_printer_set_to_auto_uses_its_own_camera(self):
+        daemon.perform_control({"action": "set_camera_url", "url": "", "mode": "auto"})
+        daemon.telemetry["custom_camera_url"] = "http://stale/"
+        daemon.load_camera_setting()
+        self.assertEqual(daemon.telemetry["custom_camera_url"], "")
+
+    def test_each_printer_keeps_its_own_setting(self):
+        with open(self.file, "w", encoding="utf-8") as f:
+            json.dump({"10.0.0.9": {"mode": "custom", "url": "http://other/"}}, f)
+        daemon.load_camera_setting()
+        self.assertEqual(daemon.telemetry["custom_camera_url"], "")
+
+
+class PrinterSwitchTests(unittest.TestCase):
+    PRINTERS = [{"name": "Kobra 3", "model": "Anycubic Kobra 3", "host": "10.0.0.2", "connected": True},
+                {"name": "Kobra X", "model": "Anycubic Kobra X", "host": "10.0.0.3", "connected": False}]
+
+    def call(self, name, args=None):
+        return mcp.handle_message(rpc("tools/call", {"name": name, "arguments": args or {}}), daemon.mcp_backend)["result"]
+
+    def slicer(self, allowed=True):
+        def answer(request):
+            if request["kind"] == "list_printers":
+                return {"ok": True, "result": {"printers": self.PRINTERS}}
+            if request["kind"] == "confirm":
+                return {"ok": True, "result": {"allowed": allowed}}
+            return {"ok": True, "result": {"printer": request["args"]["name"], "status": "switching"}}
+        slicer = Slicer(answer)
+        self.addCleanup(slicer.close)
+        return slicer
+
+    def test_an_allowed_switch_asks_the_slicer_to_connect_the_printer(self):
+        slicer = self.slicer()
+        result = self.call("select_printer", {"name": "Kobra X"})
+        self.assertFalse(result["isError"])
+        self.assertEqual([r["kind"] for r in slicer.requests], ["list_printers", "confirm", "select_printer"])
+        self.assertEqual(slicer.requests[1]["args"], {"action": "select_printer", "printer": "Kobra X"})
+
+    def test_a_declined_switch_is_not_made(self):
+        slicer = self.slicer(allowed=False)
+        self.assertTrue(self.call("select_printer", {"name": "Kobra X"})["isError"])
+        self.assertNotIn("select_printer", [r["kind"] for r in slicer.requests])
+
+    def test_the_connected_printer_needs_no_switch(self):
+        slicer = self.slicer()
+        self.assertFalse(self.call("select_printer", {"name": "Kobra 3"})["isError"])
+        self.assertEqual([r["kind"] for r in slicer.requests], ["list_printers"])
+
+    def test_an_unknown_printer_is_refused(self):
+        self.slicer()
+        self.assertTrue(self.call("select_printer", {"name": "Prusa"})["isError"])
+
+
 class Slicer:
     """Answers slicer requests on a thread, as OrcaMartelo would."""
 

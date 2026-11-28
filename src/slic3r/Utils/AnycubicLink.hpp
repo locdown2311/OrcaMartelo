@@ -84,6 +84,8 @@ std::vector<AnycubicAmsMappingEntry> build_anycubic_ams_mapping(
     const std::vector<AnycubicMaterialSlot>& slots,
     const std::vector<int>& selected_slot_ids);
 AnycubicTaskSettings build_anycubic_task_settings(const AnycubicPrintSettings& settings);
+// The printer presets with a print host, the selected one marked.
+std::vector<AnycubicPrinterCandidate> anycubic_printer_candidates();
 std::vector<AnycubicPrinterListEntry> build_anycubic_printer_list(
     const std::vector<AnycubicPrinterCandidate>& candidates,
     const std::string& active_host,

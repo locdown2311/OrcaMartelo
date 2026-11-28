@@ -75,7 +75,17 @@ TOOLS = [
           "Recent print events (started, paused, resumed, finished, stopped, failed) and printer errors, newest first.",
           {"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most events to return (default 20)."},
            "unread_only": {"type": "boolean", "description": "Only events not yet read in OrcaMartelo."}}),
-    _tool("get_printer_info", "Printer information", "Printer model, firmware, address, connection state and camera stream URL."),
+    _tool("get_printer_info", "Printer information",
+          "Printer model, firmware, address, connection state and camera stream URL of the connected printer, the one "
+          "every printer tool acts on."),
+    _tool("list_printers", "List printers",
+          "The Anycubic printers set up in OrcaMartelo: name, model, address, which one is connected (the one the printer "
+          "tools act on) and which one the slicer has selected."),
+    _tool("select_printer", "Connect to printer",
+          "Connect the printer tools and OrcaMartelo's Device tab to another printer from list_printers. The connection "
+          "takes a few seconds; the slicer's printer preset does not change (slicer_select_preset changes it)."
+          + _CONFIRM_NOTE,
+          {"name": {"type": "string", "description": "The printer's name as list_printers gives it."}}, ["name"], _CONFIRMED),
 
     # Printer control.
     _tool("pause_print", "Pause print", "Pause the running print.", annotations=_WRITE),

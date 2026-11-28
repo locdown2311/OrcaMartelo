@@ -889,6 +889,43 @@ def confirm_action(action, **details):
 DATA_DIR = os.environ.get("ORCAMARTELO_DATA_DIR") or os.path.join(tempfile.gettempdir(), "orcamartelo")
 SNAPSHOT_DIR = os.path.join(DATA_DIR, "camera_snapshots")
 SNAPSHOT_KEEP = 30
+# The camera mode and URL chosen in the Device tab, by printer address: a bridge started for a printer,
+# or retargeted to it, knows its camera before the Device tab is opened.
+CAMERA_SETTINGS_FILE = os.path.join(DATA_DIR, "camera_settings.json")
+CUSTOM_CAMERA_MODES = ("custom", "mjpeg_8080")
+
+
+def _read_camera_settings():
+    try:
+        with open(CAMERA_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_camera_setting():
+    """Apply the saved camera setting of this printer."""
+    entry = _read_camera_settings().get(PRINTER_IP)
+    if not isinstance(entry, dict):
+        return
+    mode = str(entry.get("mode") or "auto")
+    telemetry["camera_mode"] = mode
+    telemetry["saved_camera_url"] = str(entry.get("url") or "").strip()
+    telemetry["custom_camera_url"] = telemetry["saved_camera_url"] if mode in CUSTOM_CAMERA_MODES else ""
+
+
+def save_camera_setting(mode, url):
+    data = _read_camera_settings()
+    data[PRINTER_IP] = {"mode": mode, "url": url}
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = CAMERA_SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, CAMERA_SETTINGS_FILE)
+    except OSError as e:
+        print(f"Could not save the camera setting: {e}")
 
 
 def save_snapshot(jpeg):
@@ -922,10 +959,12 @@ def capture_camera_jpeg():
             except Exception:
                 pass
         raise ValueError(f"Could not read a picture from the camera at {custom}")
-    if not telemetry.get("connected"):
+    # Any other custom camera is read as it is set: /camera relays only HTTP streams.
+    url = custom if custom and not custom.startswith("http") else f"http://127.0.0.1:{HTTP_PORT}/camera"
+    if not telemetry.get("connected") and not custom:
         raise ValueError("The printer is not connected")
     try:
-        answer = slicer_call("camera_snapshot", {"url": f"http://127.0.0.1:{HTTP_PORT}/camera"}, SNAPSHOT_TIMEOUT)
+        answer = slicer_call("camera_snapshot", {"url": url}, SNAPSHOT_TIMEOUT)
     except ValueError:
         # The native camera failed: an MJPEG camera on the printer may still answer.
         mjpeg = find_mjpeg_camera()
@@ -1456,6 +1495,21 @@ class McpBackend:
                     SEND_DIALOG_TIMEOUT + 900)
         return {"status": "sent", "plate": source.get("plate"),
                 "note": "The user started the print in OrcaMartelo's send dialog; its upload queue shows the progress."}
+
+    def list_printers(self):
+        return slicer_call("list_printers", {}, SLICER_TIMEOUT)
+
+    def select_printer(self, name):
+        printers = slicer_call("list_printers", {}, SLICER_TIMEOUT).get("printers") or []
+        target = next((p for p in printers if p.get("name") == name), None)
+        if target is None:
+            raise ValueError(f"No Anycubic printer named {name}; list_printers lists them")
+        if target.get("connected"):
+            return {"printer": name, "status": "already connected"}
+        confirm_action("select_printer", printer=name)
+        answer = slicer_call("select_printer", {"name": name}, SLICER_TIMEOUT)
+        return dict(answer, note="The printer tools answer for it once it connects, in a few seconds; "
+                                 "get_printer_info shows when it is connected.")
 
     def printer_info(self):
         t = public_telemetry()
@@ -2738,6 +2792,12 @@ def perform_control(data):
     elif action == "set_camera_url":
         custom_url = str(data.get("url", data.get("camera_url", "")) or "").strip()
         telemetry["custom_camera_url"] = custom_url
+        # The Device tab names the mode; a caller that does not is taken at its URL.
+        mode = str(data.get("mode") or ("custom" if custom_url else "auto"))
+        if mode != telemetry.get("camera_mode") or custom_url != telemetry.get("saved_camera_url"):
+            save_camera_setting(mode, custom_url)
+        telemetry["camera_mode"] = mode
+        telemetry["saved_camera_url"] = custom_url
         return {"status": "ok", "custom_camera_url": custom_url}
 
     elif action == "start_capture" or action == "video_start":
@@ -3520,6 +3580,7 @@ def run_server():
 if __name__ == "__main__":
     _load_notifications()
     _load_job_costs()
+    load_camera_setting()
     t1 = threading.Thread(target=mqtt_worker, daemon=True)
     t1.start()
     run_server()

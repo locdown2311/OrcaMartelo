@@ -38,6 +38,8 @@
 #include "Http.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 #include <miniz.h>
@@ -1054,6 +1056,30 @@ AnycubicTaskSettings build_anycubic_task_settings(const AnycubicPrintSettings& s
         settings.flow_calibration ? 1 : 0,
         settings.timelapse ? 1 : 0
     };
+}
+
+std::vector<AnycubicPrinterCandidate> anycubic_printer_candidates()
+{
+    std::vector<AnycubicPrinterCandidate> candidates;
+    if (GUI::wxGetApp().preset_bundle == nullptr)
+        return candidates;
+
+    const PresetCollection& printers = GUI::wxGetApp().preset_bundle->printers;
+    const std::string selected_name = printers.get_edited_preset().name;
+    for (const Preset& preset : printers.get_presets()) {
+        const auto* host_type = preset.config.option<ConfigOptionEnum<PrintHostType>>("host_type");
+        const auto* host = preset.config.option<ConfigOptionString>("print_host");
+        if (host_type == nullptr || host == nullptr)
+            continue;
+
+        const auto* model = preset.config.option<ConfigOptionString>("printer_model");
+        candidates.push_back({preset.name,
+                              model == nullptr ? std::string{} : model->value,
+                              host_type->value == htAnycubic ? "anycubic" : "other",
+                              host->value,
+                              preset.name == selected_name});
+    }
+    return candidates;
 }
 
 std::vector<AnycubicPrinterListEntry> build_anycubic_printer_list(

@@ -13,6 +13,8 @@ The server lives in the Anycubic LAN bridge (`resources/scripts/anycubic_lan_dae
 - The bridge serves it at `POST http://127.0.0.1:18988/mcp`. This is Streamable HTTP with JSON answers only, since the server never sends messages of its own. The bridge's usual check refuses requests carrying another site's `Origin`, which protects against DNS rebinding.
 - `orcamartelo_mcp_stdio.py` is the stdio transport for clients that launch a command, such as Claude Desktop. It forwards each line to `/mcp`. While the bridge is down it answers by itself with no backend, so the client keeps the server and each tool call explains how to bring the bridge up.
 
+One bridge runs at a time, for one printer, so the printer tools act on the printer it is connected to. `list_printers` lists the Anycubic printer presets with a print host and marks the connected one. `select_printer` reconnects the bridge to another, as monitoring it in the Device tab does; it leaves the slicer's printer preset alone. The slicer answers the request first and replaces the bridge a moment later, since the bridge being replaced is the one relaying the answer. The server keeps no session, so a client keeps working with the new bridge once it is up. The Device tab sees `/status` report another printer and reloads its printer list, which also hands it the new bridge's token.
+
 The MCP button in the Device tab shows the client configuration that `GET /mcp/info` returns, with the paths of the bundled Python and the stdio script on this install.
 
 ## Requests the slicer answers
@@ -27,9 +29,10 @@ Some work only the slicer process can do. The bridge hands these requests to the
 The kinds are:
 
 - **`camera_snapshot`:** a JPEG frame of the printer's camera. `get_camera_snapshot` returns it as image content and also saves it under `camera_snapshots/` in the data folder (the newest 30), giving the path, so a client can hand the file to a model that reads images. The slicer passes its data folder to the bridge as `ORCAMARTELO_DATA_DIR`.
-  - An MJPEG camera (a custom URL) is read by the bridge directly, without the slicer.
+  - An MJPEG camera (a custom URL) is read by the bridge directly, without the slicer. Another custom URL that is not HTTP, such as RTSP, is decoded by the slicer from that URL, since `/camera` relays only HTTP.
   - The printer's own camera streams H.264 in FLV, which the bundled Python cannot decode. The slicer takes this picture with the FFmpeg it already links for the camera view. It decodes a frame of the bridge's `/camera` proxy on a worker thread and scales it to at most 1280 px wide.
 - **`confirm`:** a yes/no dialog in OrcaMartelo.
+- **Printers:** `list_printers` and `select_printer`.
 - **Slicer tools:** `get_state`, `list_presets`, `select_preset`, `get_settings`, `set_settings`, `load_models`, `arrange`, `clear_plate`, `plate_filaments`, `slice` and `send_plate`.
   - `select_preset` and `set_settings` act as the sidebar and the settings tabs do. Changed settings leave the preset modified and unsaved.
   - `slice` and `send_plate` post the plate's slice event when needed, then poll until the result is ready for printing. `send_plate` then sends the plate through `Plater::send_gcode_legacy()` without its dialog. That is the same upload the send dialog starts, with the same Anycubic header processing and the dialog's options as last chosen (`AnycubicSendOptions::load()`), so a plate sent from MCP prints like one sent by hand.
@@ -42,7 +45,8 @@ An assistant must not spoil a print or move the machine on its own, so tools tha
 - move (`home_axes`, `move_axis`, `extrude`, `run_gcode`);
 - feed filament (`load_filament`, `unload_filament`);
 - start or stop a print (`stop_print`, `print_printer_file`; `print_file` and `print_plate` open the send dialog instead, where the user starts the print);
-- delete objects (`slicer_clear_plate`).
+- delete objects (`slicer_clear_plate`);
+- connect to another printer (`select_printer`).
 
 The bridge asks first (`confirm_action()`). The slicer shows what will happen, in the user's language, and the action runs only on Yes. An unanswered dialog (two minutes) or an action the slicer does not recognise counts as No.
 
