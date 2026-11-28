@@ -121,7 +121,8 @@ public:
     PrintHostPostUploadActions get_post_upload_actions() const override { return PrintHostPostUploadAction::StartPrint; }
     std::string                get_host() const override { return m_host; }
 
-    bool fetch_material_slots(std::vector<AnycubicMaterialSlot>& slots, wxString& msg) const;
+    // The ACE slots the LAN bridge reports: the main bridge, or the bridge of another printer at bridge_port.
+    bool fetch_material_slots(std::vector<AnycubicMaterialSlot>& slots, wxString& msg, int bridge_port = 18988) const;
 
     const std::string& get_device_id() const { return m_device_id; }
     const std::string& get_mode_id() const { return m_mode_id; }

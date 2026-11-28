@@ -16,8 +16,9 @@ SERVER_INFO = {"name": "orcamartelo", "title": "OrcaMartelo", "version": "1.0.0"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 INSTRUCTIONS = (
-    "Control of the Anycubic printer OrcaMartelo is connected to over the LAN, and of the OrcaMartelo "
-    "slicer itself. Read tools (get_*, list_*, slicer_get_*) are free to call. Tools that heat, move, "
+    "Control of the Anycubic printers set up in OrcaMartelo, over the LAN, and of the OrcaMartelo "
+    "slicer itself. list_printers gives every printer with its state and camera URLs; the printer tools "
+    "take a printer argument, the connected one when left out. Read tools (get_*, list_*, slicer_get_*) are free to call. Tools that heat, move, "
     "start or stop a print, or clear the plate ask the user to confirm in an OrcaMartelo window and "
     "fail if they decline; do not retry a declined action. Moving, homing, extruding, G-code and "
     "loading filament are refused while a print runs. To print a model: slicer_load_models, then "
@@ -79,12 +80,14 @@ TOOLS = [
           "Printer model, firmware, address, connection state and camera stream URL of the connected printer, the one "
           "every printer tool acts on."),
     _tool("list_printers", "List printers",
-          "The Anycubic printers set up in OrcaMartelo: name, model, address, which one is connected (the one the printer "
-          "tools act on) and which one the slicer has selected."),
-    _tool("select_printer", "Connect to printer",
-          "Connect the printer tools and OrcaMartelo's Device tab to another printer from list_printers. The connection "
-          "takes a few seconds; the slicer's printer preset does not change (slicer_select_preset changes it)."
-          + _CONFIRM_NOTE,
+          "Every Anycubic printer set up in OrcaMartelo: name, model, address, connection, state, the current print and "
+          "its progress, temperatures, and camera URLs: a live stream any player or program on this computer can open, "
+          "and the picture tool to call. The printer the Device tab shows is marked; printer tools act on it when "
+          "their printer argument is left out."),
+    _tool("select_printer", "Show printer in the Device tab",
+          "Make another printer from list_printers the one OrcaMartelo's Device tab shows and the printer tools act on "
+          "by default. The switch takes a few seconds; the slicer's printer preset does not change "
+          "(slicer_select_preset changes it)." + _CONFIRM_NOTE,
           {"name": {"type": "string", "description": "The printer's name as list_printers gives it."}}, ["name"], _CONFIRMED),
 
     # Printer control.
@@ -184,6 +187,14 @@ TOOLS = [
           {"plate": _PLATE, "mapping": _MAPPING}, annotations=_CONFIRMED),
 ]
 
+# The tools that act on a printer take the printer to act on. The slicer's, and those that pick the
+# printer, do not.
+_PRINTER = {"type": "string",
+            "description": "Which printer, by name or address as list_printers gives it; the one the Device tab shows when left out."}
+for _t in TOOLS:
+    if not _t["name"].startswith("slicer_") and _t["name"] not in ("list_printers", "select_printer", "print_plate"):
+        _t["inputSchema"]["properties"]["printer"] = _PRINTER
+
 # Each tool runs the backend method of the same name, minus a get_ prefix for the readers that had one.
 _TOOL_METHODS = {t["name"]: t["name"] for t in TOOLS}
 _TOOL_METHODS.update({
@@ -272,6 +283,15 @@ def _call_tool(params, backend):
         return None, problem
     if backend is None:
         return _tool_result(OFFLINE_MESSAGE, is_error=True), None
+    printer = args.pop("printer", None)
+    if printer is not None:
+        try:
+            forward = backend.printer_route(printer)
+        except ValueError as e:
+            return _tool_result(str(e), is_error=True), None
+        if forward is not None:
+            # Another printer's bridge runs the tool and answers it.
+            return forward(name, args), None
     if name == "get_notifications":
         args = {"limit": max(1, min(100, args.get("limit", 20))), "unread_only": bool(args.get("unread_only", False))}
     try:

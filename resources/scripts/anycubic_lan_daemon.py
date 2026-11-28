@@ -49,7 +49,14 @@ if not BRIDGE_TOKEN:
     raise SystemExit("Missing OrcaCubic bridge authentication token")
 PRINTER_HTTP_PORT = 18910
 PRINTER_MQTT_PORT = 9883
-HTTP_PORT = 18988
+# The bridge of the printer the Device tab shows serves port 18988. It starts a satellite bridge for each
+# other Anycubic printer, on a port of its own, so MCP clients reach every printer at once. A satellite
+# hands its slicer requests to the main bridge, which the slicer polls.
+MAIN_HTTP_PORT = 18988
+HTTP_PORT = int(os.environ.get("ORCAMARTELO_BRIDGE_PORT", "") or MAIN_HTTP_PORT)
+MAIN_BRIDGE_URL = os.environ.get("ORCAMARTELO_MAIN_BRIDGE", "").strip()
+IS_SATELLITE = bool(MAIN_BRIDGE_URL)
+PRINTER_NAME = os.environ.get("ORCAMARTELO_PRINTER_NAME", "").strip()
 
 # A user-picked print file is streamed to the bridge as base64 JSON. Cap it so a
 # large file cannot exhaust memory; the request cap leaves room for base64 growth.
@@ -843,6 +850,8 @@ def _jpeg_from_stream(url, timeout=6):
 
 def slicer_call(kind, args, timeout):
     """Have the slicer run a request. Returns its result, or raises ValueError with the reason."""
+    if IS_SATELLITE:
+        return _relay_slicer_call(kind, args, timeout)
     with slicer_cond:
         rid = slicer_state["next_id"]
         slicer_state["next_id"] += 1
@@ -872,6 +881,23 @@ def deliver_slicer_result(rid, answer):
         for old in sorted(slicer_state["results"])[:-16]:
             del slicer_state["results"][old]
         slicer_cond.notify_all()
+
+
+def _relay_slicer_call(kind, args, timeout):
+    """A satellite's slicer request, run through the main bridge."""
+    if kind == "confirm":
+        args = dict(args, on_printer=PRINTER_NAME or PRINTER_IP)
+    body = json.dumps({"kind": kind, "args": args, "timeout": timeout}).encode("utf-8")
+    request = urllib.request.Request(MAIN_BRIDGE_URL + "/slicer/relay", data=body, method="POST", headers={
+        "Content-Type": "application/json", "X-OrcaCubic-Token": BRIDGE_TOKEN})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout + 10) as response:
+            answer = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"OrcaMartelo could not be reached: {e}")
+    if not answer.get("ok"):
+        raise ValueError(answer.get("error") or "OrcaMartelo could not do it")
+    return answer.get("result") or {}
 
 
 def confirm_action(action, **details):
@@ -1459,7 +1485,8 @@ class McpBackend:
         filaments = file_filaments(content, path)
         # The user maps the filaments and picks the options in OrcaMartelo's send dialog.
         info = slicer_call("choose_mapping", {"file": os.path.basename(path), "filaments": filaments,
-                                              "preselect": self._preselect(filaments, mapping)}, SEND_DIALOG_TIMEOUT)
+                                              "preselect": self._preselect(filaments, mapping),
+                                              "host": PRINTER_IP, "bridge_port": HTTP_PORT}, SEND_DIALOG_TIMEOUT)
         try:
             box_mapping = json.loads(info.get("ams_mapping") or "[]")
         except ValueError:
@@ -1515,8 +1542,54 @@ class McpBackend:
         return {"status": "sent", "plate": source.get("plate"),
                 "note": "The user started the print in OrcaMartelo's send dialog; its upload queue shows the progress."}
 
+    def printer_route(self, printer):
+        """None for this bridge's printer, else how to run a tool on the printer's satellite bridge."""
+        key = str(printer).strip()
+        if IS_SATELLITE or not key or key in (PRINTER_IP, known_printers["main_name"]):
+            return None
+        port = self._satellite_port(key)
+        if port is None:
+            # A printer added since the last look at the slicer's list.
+            sync_satellites(slicer_call("list_printers", {}, SLICER_TIMEOUT).get("printers") or [])
+            if key == known_printers["main_name"]:
+                return None
+            port = self._satellite_port(key)
+        if port is None:
+            raise ValueError(f"No printer named {key}; list_printers lists them")
+        _wait_for_bridge(port)
+        return lambda name, args: forward_tool_call(port, name, args)
+
+    @staticmethod
+    def _satellite_port(key):
+        with satellites_lock:
+            return next((e["port"] for host, e in satellites.items() if key in (host, e["name"])), None)
+
     def list_printers(self):
-        return slicer_call("list_printers", {}, SLICER_TIMEOUT)
+        printers = slicer_call("list_printers", {}, SLICER_TIMEOUT).get("printers") or []
+        sync_satellites(printers)
+        result = []
+        for printer in printers:
+            host = _bare_host(printer.get("host"))
+            item = {"name": printer.get("name"), "model": printer.get("model"), "address": host,
+                    "shown_in_device_tab": host == PRINTER_IP, "selected_in_slicer": bool(printer.get("selected_in_slicer"))}
+            if host == PRINTER_IP:
+                port, status, bridge = HTTP_PORT, self.print_status(), public_telemetry()
+            else:
+                port = self._satellite_port(host)
+                entry = {"port": port}
+                bridge = satellite_status(entry) if port else None
+                answer = forward_tool_call(port, "get_print_status", {}) if bridge else None
+                status = answer.get("structuredContent") if answer and not answer.get("isError") else None
+            if status:
+                item.update({k: status.get(k) for k in ("connected", "state", "job", "progress_percent", "remaining_minutes",
+                                                        "nozzle_temp_c", "bed_temp_c", "error")})
+            else:
+                item.update({"connected": False, "state": "bridge starting" if port else "no bridge"})
+            if port:
+                item["camera"] = dict(camera_urls(port, bridge),
+                                      picture=f"get_camera_snapshot with printer \"{printer.get('name')}\"")
+            result.append(item)
+        return {"printers": result}
 
     def select_printer(self, name):
         printers = slicer_call("list_printers", {}, SLICER_TIMEOUT).get("printers") or []
@@ -3473,6 +3546,17 @@ class BridgeServer(BaseHTTPRequestHandler):
         if urllib.parse.urlparse(self.path).path == "/mcp":
             self.handle_mcp()
             return
+        if urllib.parse.urlparse(self.path).path == "/slicer/relay" and not IS_SATELLITE:
+            # A satellite bridge's slicer request.
+            length = _as_int(self.headers.get("Content-Length", 0))
+            try:
+                request = json.loads(self.rfile.read(length).decode("utf-8")) if 0 < length <= 1048576 else {}
+                answer = {"ok": True, "result": slicer_call(str(request.get("kind", "")), request.get("args") or {},
+                                                            min(float(request.get("timeout", SLICER_TIMEOUT)), 1800))}
+            except ValueError as e:
+                answer = {"ok": False, "error": str(e)}
+            self.send_json(200, answer)
+            return
         if urllib.parse.urlparse(self.path).path == "/slicer/result":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             length = _as_int(self.headers.get("Content-Length", 0))
@@ -3586,6 +3670,161 @@ class BridgeServer(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+# Satellite bridges, kept by the main bridge: printer address -> {"name", "port", "process"}.
+SATELLITE_FIRST_PORT = MAIN_HTTP_PORT + 1
+SATELLITE_REFRESH = 30   # How often the main bridge reads the printer list from the slicer.
+SATELLITE_PING = 5       # How often a satellite checks that its main bridge is still there.
+satellites = {}
+satellites_lock = threading.Lock()
+known_printers = {"list": [], "main_name": ""}
+
+
+def _bare_host(host):
+    return str(host or "").strip().split("://")[-1].split("/")[0].split(":")[0]
+
+
+def _free_port(taken):
+    port = SATELLITE_FIRST_PORT
+    while True:
+        if port not in taken:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if probe.connect_ex(("127.0.0.1", port)) != 0:
+                    return port
+        port += 1
+
+
+def _start_satellite(host, name, port):
+    log_dir = os.path.join(DATA_DIR, "log")
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = open(os.path.join(log_dir, f"anycubic_bridge_{re.sub(r'[^0-9A-Za-z]', '_', host)}.log"), "w", encoding="utf-8")
+    env = dict(os.environ, ORCAMARTELO_BRIDGE_PORT=str(port), ORCAMARTELO_PRINTER_NAME=name,
+               ORCAMARTELO_MAIN_BRIDGE=f"http://127.0.0.1:{HTTP_PORT}", ORCAMARTELO_DATA_DIR=DATA_DIR)
+    import subprocess
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    process = subprocess.Popen([sys.executable, "-I", "-u", "-X", "utf8", os.path.abspath(__file__), host, BRIDGE_TOKEN],
+                               env=env, stdout=log_file, stderr=subprocess.STDOUT, cwd=SCRIPT_DIR, creationflags=flags)
+    log_file.close()
+    print(f"[Bridge] Started the bridge of {name} ({host}) on port {port}")
+    return process
+
+
+def _stop_satellite(entry):
+    process = entry.get("process")
+    if process is None or process.poll() is not None:
+        return
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{entry['port']}/shutdown", data=b"{}", method="POST",
+                                         headers={"Content-Type": "application/json", "X-OrcaCubic-Token": BRIDGE_TOKEN})
+        urllib.request.urlopen(request, timeout=2).close()
+        process.wait(timeout=3)
+    except Exception:
+        process.kill()
+
+
+def sync_satellites(printers):
+    """Run a satellite bridge for every listed printer but this bridge's own, and none for the others."""
+    wanted = {}
+    for printer in printers:
+        host = _bare_host(printer.get("host"))
+        if not host:
+            continue
+        if host == PRINTER_IP:
+            known_printers["main_name"] = printer.get("name") or ""
+        else:
+            wanted[host] = printer.get("name") or host
+    known_printers["list"] = printers
+    with satellites_lock:
+        for host in [h for h in satellites if h not in wanted]:
+            _stop_satellite(satellites.pop(host))
+        for host, name in wanted.items():
+            entry = satellites.get(host)
+            if entry and entry["process"].poll() is None:
+                entry["name"] = name
+                continue
+            port = entry["port"] if entry else _free_port({e["port"] for e in satellites.values()})
+            try:
+                satellites[host] = {"name": name, "port": port, "process": _start_satellite(host, name, port)}
+            except OSError as e:
+                print(f"[Bridge] Could not start the bridge of {name} ({host}): {e}")
+
+
+def stop_satellites():
+    with satellites_lock:
+        for entry in satellites.values():
+            _stop_satellite(entry)
+        satellites.clear()
+
+
+def satellite_manager():
+    """The main bridge's loop: follow the slicer's printer list."""
+    delay = 3
+    while not shutdown_event.wait(delay):
+        delay = SATELLITE_REFRESH
+        try:
+            sync_satellites(slicer_call("list_printers", {}, SLICER_TIMEOUT).get("printers") or [])
+        except ValueError:
+            delay = 5  # The slicer is not polling yet.
+    stop_satellites()
+
+
+def main_bridge_watch():
+    """A satellite's loop: it ends with its main bridge, which may have been replaced or have crashed."""
+    misses = 0
+    while not shutdown_event.wait(SATELLITE_PING):
+        try:
+            urllib.request.urlopen(MAIN_BRIDGE_URL + "/health", timeout=3).close()
+            misses = 0
+        except OSError:
+            misses += 1
+            if misses >= 3:
+                print("[Bridge] The main bridge is gone; stopping")
+                os._exit(0)
+
+
+def _wait_for_bridge(port, seconds=10):
+    """Wait for a just started satellite bridge to listen."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.3)
+
+
+def satellite_status(entry):
+    """The /status of a satellite bridge, or None when it does not answer."""
+    request = urllib.request.Request(f"http://127.0.0.1:{entry['port']}/status", headers={"X-OrcaCubic-Token": BRIDGE_TOKEN})
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def forward_tool_call(port, name, args):
+    """Run an MCP tool on the bridge at port and return its tool result."""
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", data=json.dumps(message).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "X-OrcaCubic-Token": BRIDGE_TOKEN})
+    try:
+        with urllib.request.urlopen(request, timeout=1800) as response:
+            answer = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        return {"content": [{"type": "text", "text": f"The printer's bridge did not answer: {e}"}], "isError": True}
+    if "error" in answer:
+        return {"content": [{"type": "text", "text": answer["error"].get("message", "Error")}], "isError": True}
+    return answer.get("result") or {"content": [], "isError": True}
+
+
+def camera_urls(port, status):
+    """The camera URLs of the printer whose bridge listens on port, from that bridge's status."""
+    custom = (status or {}).get("custom_camera_url") or ""
+    direct = (status or {}).get("camera_mode") == "direct" or bool((status or {}).get("snapshot_direct"))
+    stream = custom if custom else f"http://127.0.0.1:{port}/camera" + ("?direct=1" if direct else "")
+    return {"stream": stream, "kind": "MJPEG" if _is_mjpeg_url(stream) else "FLV (H.264)" if not custom else "custom"}
+
+
 def run_server():
     global server_instance
     server = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), BridgeServer)
@@ -3602,4 +3841,9 @@ if __name__ == "__main__":
     load_camera_setting()
     t1 = threading.Thread(target=mqtt_worker, daemon=True)
     t1.start()
-    run_server()
+    threading.Thread(target=main_bridge_watch if IS_SATELLITE else satellite_manager, daemon=True).start()
+    try:
+        run_server()
+    finally:
+        if not IS_SATELLITE:
+            stop_satellites()

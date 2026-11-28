@@ -2487,12 +2487,12 @@ bool AnycubicLink::upload(PrintHostUpload upload_data, ProgressFn progress_fn, E
     return true;
 }
 
-bool AnycubicLink::fetch_material_slots(std::vector<AnycubicMaterialSlot>& slots, wxString& msg) const
+bool AnycubicLink::fetch_material_slots(std::vector<AnycubicMaterialSlot>& slots, wxString& msg, int bridge_port) const
 {
     slots.clear();
     bool success = false;
     std::string response_body;
-    auto http = Http::get("http://127.0.0.1:18988/status");
+    auto http = Http::get("http://127.0.0.1:" + std::to_string(bridge_port) + "/status");
     http.header("X-OrcaCubic-Token", anycubic_lan_bridge_token())
         .timeout_connect(1)
         .timeout_max(3)

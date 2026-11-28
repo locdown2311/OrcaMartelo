@@ -39984,6 +39984,11 @@ msgid "Connect the Device tab and the AI tools to the printer %1%."
 msgstr "Conectar a aba Dispositivo e as ferramentas de IA à impressora %1%."
 
 # AI Translated
+#, possible-boost-format
+msgid "On the printer %1%:"
+msgstr "Na impressora %1%:"
+
+# AI Translated
 msgid "An AI assistant connected over MCP asks to do this:"
 msgstr "Um assistente de IA conectado via MCP pede para fazer isto:"
 

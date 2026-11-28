@@ -2,7 +2,7 @@
 
 AI assistants that speak the Model Context Protocol (MCP) can watch and control two things:
 
-- the Anycubic LAN printer that OrcaMartelo is connected to;
+- the Anycubic LAN printers set up in OrcaMartelo, every one at once;
 - OrcaMartelo itself: presets, settings, models, slicing and printing a plate.
 
 ## Where it runs
@@ -13,9 +13,17 @@ The server lives in the Anycubic LAN bridge (`resources/scripts/anycubic_lan_dae
 - The bridge serves it at `POST http://127.0.0.1:18988/mcp`. This is Streamable HTTP with JSON answers only, since the server never sends messages of its own. The bridge's usual check refuses requests carrying another site's `Origin`, which protects against DNS rebinding.
 - `orcamartelo_mcp_stdio.py` is the stdio transport for clients that launch a command, such as Claude Desktop. It forwards each line to `/mcp` and waits as long as the longest tool can take, slicing a plate and then sending it. While the bridge is down it answers by itself with no backend, so the client keeps the server and each tool call explains how to bring the bridge up.
 
-One bridge runs at a time, for one printer, so the printer tools act on the printer it is connected to. `list_printers` lists the Anycubic printer presets with a print host and marks the connected one. `select_printer` reconnects the bridge to another, as monitoring it in the Device tab does; it leaves the slicer's printer preset alone. The slicer answers the request first and replaces the bridge a moment later, since the bridge being replaced is the one relaying the answer. The server keeps no session, so a client keeps working with the new bridge once it is up. The Device tab sees `/status` report another printer and reloads its printer list, which also hands it the new bridge's token.
-
 The MCP button in the Device tab shows the client configuration that `GET /mcp/info` returns, with the paths of the bundled Python and the stdio script on this install.
+
+## Several printers
+
+The slicer starts one bridge, on port 18988, for the printer the Device tab shows. That main bridge reads the slicer's printer list (`list_printers`, every Anycubic printer preset with a print host) at start and every 30 seconds. It runs a satellite bridge for each other printer: the same script, on the next free port from 18989, with `ORCAMARTELO_MAIN_BRIDGE` set. A satellite is connected to its printer as the main bridge is to its own, so every printer's state and camera are live at once.
+
+- **Tools.** Each printer tool takes an optional `printer`, a name or address from `list_printers`. The main bridge runs a tool for its own printer and forwards any other to that printer's satellite as an MCP call. Slicer tools take no printer.
+- **The list.** `list_printers` gives each printer its state, print, progress and temperatures, and its camera: a stream URL any player on this computer can open (the satellite's `/camera`, in Direct mode when the printer uses it, or the printer's custom camera) and the snapshot tool to call.
+- **The slicer.** Only the main bridge is polled by the slicer. A satellite sends its slicer requests (confirmations, camera pictures, the send dialog) to the main bridge's `POST /slicer/relay`, which runs them as its own. A confirmation names the printer it is for.
+- **Lifetime.** The main bridge stops its satellites when it shuts down and drops the satellite of a printer no longer listed. A satellite stops by itself when the main bridge stops answering, as when the main bridge is replaced or has crashed. Each satellite logs to `log/anycubic_bridge_<address>.log`.
+- **The Device tab.** `select_printer` changes the printer the Device tab shows, and so the one the tools act on when `printer` is left out, as monitoring it in the Device tab does; it leaves the slicer's printer preset alone. The slicer answers first and replaces the main bridge a moment later, since the bridge being replaced relays the answer. The server keeps no session, so a client keeps working with the new main bridge once it is up. The Device tab sees `/status` report another printer and reloads its printer list, which also hands it the new bridge's token.
 
 ## Requests the slicer answers
 

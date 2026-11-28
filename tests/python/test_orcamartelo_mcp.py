@@ -66,7 +66,8 @@ class ProtocolTests(unittest.TestCase):
         for tool in tools:
             method = getattr(daemon.mcp_backend, mcp._TOOL_METHODS[tool["name"]])
             params = set(inspect.signature(method).parameters)
-            self.assertEqual(params, set(tool["inputSchema"]["properties"]), tool["name"])
+            # printer picks the bridge that runs the tool; it does not reach the method.
+            self.assertEqual(params, set(tool["inputSchema"]["properties"]) - {"printer"}, tool["name"])
 
     def test_tools_that_can_spoil_a_print_say_they_are_confirmed(self):
         for tool in mcp.TOOLS:
@@ -381,6 +382,104 @@ class PrinterSwitchTests(unittest.TestCase):
     def test_an_unknown_printer_is_refused(self):
         self.slicer()
         self.assertTrue(self.call("select_printer", {"name": "Prusa"})["isError"])
+
+
+class SeveralPrintersTests(unittest.TestCase):
+    PRINTERS = [{"name": "Kobra 3", "model": "Anycubic Kobra 3 V2", "host": "192.0.2.21", "connected": True},
+                {"name": "Kobra X", "model": "Anycubic Kobra X", "host": "192.0.2.22:18910", "connected": False}]
+
+    def setUp(self):
+        self.started, self.stopped = [], []
+
+        class Process:
+            def poll(self):
+                return None
+
+        def start(host, name, port):
+            self.started.append((host, name, port))
+            return Process()
+
+        for patch in (mock.patch.object(daemon, "_start_satellite", start),
+                      mock.patch.object(daemon, "_stop_satellite", lambda entry: self.stopped.append(entry["name"])),
+                      mock.patch.object(daemon, "_free_port", lambda taken: 18989 + len(taken)),
+                      mock.patch.object(daemon, "_wait_for_bridge", lambda port, seconds=10: None),
+                      mock.patch.object(daemon, "PRINTER_IP", "192.0.2.21"),
+                      mock.patch.dict(daemon.satellites, clear=True),
+                      mock.patch.dict(daemon.known_printers, {"list": [], "main_name": ""})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, name, args=None):
+        return mcp.handle_message(rpc("tools/call", {"name": name, "arguments": args or {}}), daemon.mcp_backend)["result"]
+
+    def test_every_other_printer_gets_a_bridge_of_its_own(self):
+        daemon.sync_satellites(self.PRINTERS)
+        self.assertEqual(self.started, [("192.0.2.22", "Kobra X", 18989)])
+        self.assertEqual(daemon.known_printers["main_name"], "Kobra 3")
+        daemon.sync_satellites(self.PRINTERS[:1])
+        self.assertEqual(self.stopped, ["Kobra X"])
+
+    def test_a_tool_for_another_printer_runs_on_its_bridge(self):
+        daemon.sync_satellites(self.PRINTERS)
+        forwarded = []
+
+        def forward(port, name, args):
+            forwarded.append((port, name, args))
+            return {"content": [{"type": "text", "text": "{}"}], "structuredContent": {"state": "printing"}, "isError": False}
+
+        with mock.patch.object(daemon, "forward_tool_call", forward):
+            result = self.call("get_print_status", {"printer": "Kobra X"})
+        self.assertEqual(forwarded, [(18989, "get_print_status", {})])
+        self.assertEqual(result["structuredContent"], {"state": "printing"})
+
+    def test_a_tool_for_the_shown_printer_runs_here(self):
+        daemon.sync_satellites(self.PRINTERS)
+        with mock.patch.object(daemon, "forward_tool_call", side_effect=AssertionError("forwarded")):
+            self.assertFalse(self.call("get_temperatures", {"printer": "Kobra 3"})["isError"])
+
+    def test_an_unknown_printer_is_refused(self):
+        slicer = Slicer(lambda r: {"ok": True, "result": {"printers": self.PRINTERS}})
+        self.addCleanup(slicer.close)
+        self.assertTrue(self.call("get_temperatures", {"printer": "Prusa"})["isError"])
+
+    def test_the_list_gives_each_printer_its_state_and_camera(self):
+        slicer = Slicer(lambda r: {"ok": True, "result": {"printers": self.PRINTERS}})
+        self.addCleanup(slicer.close)
+        satellite = {"connected": True, "custom_camera_url": "", "camera_mode": "direct"}
+        status = {"content": [], "structuredContent": {"connected": True, "state": "printing", "progress_percent": 40},
+                  "isError": False}
+        with mock.patch.object(daemon, "satellite_status", lambda entry: satellite), \
+             mock.patch.object(daemon, "forward_tool_call", lambda port, name, args: status):
+            printers = self.call("list_printers")["structuredContent"]["printers"]
+        self.assertEqual([p["name"] for p in printers], ["Kobra 3", "Kobra X"])
+        self.assertTrue(printers[0]["shown_in_device_tab"])
+        self.assertEqual(printers[1]["progress_percent"], 40)
+        self.assertEqual(printers[1]["camera"]["stream"], "http://127.0.0.1:18989/camera?direct=1")
+
+    def test_a_satellite_asks_the_main_bridge_for_the_slicer(self):
+        received = []
+
+        class Main(daemon.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = json.dumps({"ok": True, "result": {"allowed": True}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = daemon.ThreadingHTTPServer(("127.0.0.1", 0), Main)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(daemon, "IS_SATELLITE", True), mock.patch.object(daemon, "PRINTER_NAME", "Kobra X"), \
+             mock.patch.object(daemon, "MAIN_BRIDGE_URL", f"http://127.0.0.1:{server.server_address[1]}"):
+            daemon.confirm_action("stop_print", job="cube")
+        self.assertEqual(received[0]["kind"], "confirm")
+        self.assertEqual(received[0]["args"]["on_printer"], "Kobra X")
 
 
 class Slicer:

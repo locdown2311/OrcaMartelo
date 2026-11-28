@@ -427,14 +427,19 @@ json plate_filaments(const json &args)
 // (the proposed ones preselected) and picks the print options, as for a plate sent by hand.
 json choose_mapping(const json &args)
 {
-    DynamicPrintConfig *printer = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
-    PrintHostJob        job(printer);
-    auto               *host = dynamic_cast<AnycubicLink *>(job.printhost.get());
+    DynamicPrintConfig printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+    // A printer other than the one the Device tab shows names its address and the port of its bridge.
+    if (args.contains("host") && args["host"].is_string()) {
+        printer.set_key_value("print_host", new ConfigOptionString(args["host"].get<std::string>()));
+        printer.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htAnycubic));
+    }
+    PrintHostJob job(&printer);
+    auto        *host = dynamic_cast<AnycubicLink *>(job.printhost.get());
     if (host == nullptr)
         return failed("The selected printer is not connected through the Anycubic LAN host");
     std::vector<AnycubicMaterialSlot> slots;
     wxString                          message;
-    host->fetch_material_slots(slots, message);
+    host->fetch_material_slots(slots, message, args.value("bridge_port", 18988));
     std::vector<AnycubicToolFilament> tools;
     for (const auto &f : args.value("filaments", json::array()))
         tools.push_back({f.value("filament", 1) - 1, f.value("type", std::string()), f.value("color", std::string("#FFFFFF"))});
@@ -518,7 +523,11 @@ wxString confirm_question(const json &a)
 
 bool ask_user(const json &args)
 {
-    const wxString question = confirm_question(args);
+    wxString question = confirm_question(args);
+    // A printer other than the one the Device tab shows is named.
+    if (!question.empty() && args.contains("on_printer") && args["on_printer"].is_string())
+        // TRN %1% is the name of a printer preset; the action asked for follows on the next line.
+        question = format_wxstr(_L("On the printer %1%:"), from_u8(args["on_printer"].get<std::string>())) + "\n" + question;
     MainFrame     *frame    = wxGetApp().mainframe;
     if (question.empty() || frame == nullptr)
         return false;
