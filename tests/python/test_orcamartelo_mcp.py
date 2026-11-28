@@ -246,7 +246,7 @@ class SnapshotTests(unittest.TestCase):
         with mock.patch.dict(daemon.telemetry, {"camera_mode": "direct"}):
             self.snapshot()
         thread.join()
-        self.assertTrue(urls[0].endswith("/camera?direct=1"))
+        self.assertTrue(urls[0].endswith("/camera.h264?direct=1"))
 
     def test_a_camera_the_shared_stream_does_not_suit_is_read_directly_from_then_on(self):
         daemon.telemetry.update({"custom_camera_url": "", "connected": True})
@@ -401,7 +401,7 @@ class SeveralPrintersTests(unittest.TestCase):
 
         for patch in (mock.patch.object(daemon, "_start_satellite", start),
                       mock.patch.object(daemon, "_stop_satellite", lambda entry: self.stopped.append(entry["name"])),
-                      mock.patch.object(daemon, "_free_port", lambda taken: 18989 + len(taken)),
+                      mock.patch.object(daemon, "stable_port", lambda host: {"192.0.2.21": 18989, "192.0.2.22": 18990}[host]),
                       mock.patch.object(daemon, "_wait_for_bridge", lambda port, seconds=10: None),
                       mock.patch.object(daemon, "PRINTER_IP", "192.0.2.21"),
                       mock.patch.dict(daemon.satellites, clear=True),
@@ -414,7 +414,7 @@ class SeveralPrintersTests(unittest.TestCase):
 
     def test_every_other_printer_gets_a_bridge_of_its_own(self):
         daemon.sync_satellites(self.PRINTERS)
-        self.assertEqual(self.started, [("192.0.2.22", "Kobra X", 18989)])
+        self.assertEqual(self.started, [("192.0.2.22", "Kobra X", 18990)])
         self.assertEqual(daemon.known_printers["main_name"], "Kobra 3")
         daemon.sync_satellites(self.PRINTERS[:1])
         self.assertEqual(self.stopped, ["Kobra X"])
@@ -429,7 +429,7 @@ class SeveralPrintersTests(unittest.TestCase):
 
         with mock.patch.object(daemon, "forward_tool_call", forward):
             result = self.call("get_print_status", {"printer": "Kobra X"})
-        self.assertEqual(forwarded, [(18989, "get_print_status", {})])
+        self.assertEqual(forwarded, [(18990, "get_print_status", {})])
         self.assertEqual(result["structuredContent"], {"state": "printing"})
 
     def test_a_tool_for_the_shown_printer_runs_here(self):
@@ -454,7 +454,8 @@ class SeveralPrintersTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in printers], ["Kobra 3", "Kobra X"])
         self.assertTrue(printers[0]["shown_in_device_tab"])
         self.assertEqual(printers[1]["progress_percent"], 40)
-        self.assertEqual(printers[1]["camera"]["stream"], "http://127.0.0.1:18989/camera?direct=1")
+        self.assertEqual(printers[1]["camera"]["stream"], "http://127.0.0.1:18990/camera?direct=1")
+        self.assertEqual(printers[0]["camera"]["picture"], "http://127.0.0.1:18989/snapshot.jpg")
 
     def test_a_satellite_asks_the_main_bridge_for_the_slicer(self):
         received = []
@@ -480,6 +481,15 @@ class SeveralPrintersTests(unittest.TestCase):
             daemon.confirm_action("stop_print", job="cube")
         self.assertEqual(received[0]["kind"], "confirm")
         self.assertEqual(received[0]["args"]["on_printer"], "Kobra X")
+
+
+class BridgePortTests(unittest.TestCase):
+    def test_each_printer_keeps_its_port_across_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(daemon, "BRIDGE_PORTS_FILE", os.path.join(tmp, "ports.json")), \
+             mock.patch.object(daemon, "DATA_DIR", tmp):
+            ports = [daemon.stable_port(h) for h in ("192.0.2.21", "192.0.2.22", "192.0.2.21")]
+        self.assertEqual(ports, [18989, 18990, 18989])
 
 
 class Slicer:

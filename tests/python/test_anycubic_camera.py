@@ -284,6 +284,17 @@ class RealVideoTests(RelayTests):
         code, errors = self.decode(data)
         self.assertEqual((code, errors), (0, ""))
 
+    def test_the_camera_as_raw_h264_decodes(self):
+        # The slicer's FFmpeg has no FLV demuxer: its pictures read this, in pieces as the network gives it.
+        converter = daemon.FlvToAnnexB()
+        h264 = b"".join(converter.feed(self.flv[i:i + 1000]) for i in range(0, len(self.flv), 1000))
+        path = os.path.join(self.tmp.name, "camera.h264")
+        Path(path).write_bytes(h264)
+        run = subprocess.run([FFMPEG, "-v", "error", "-f", "h264", "-i", path, "-frames:v", "5", "-f", "null", "-"],
+                             capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertTrue(h264.startswith(b"\x00\x00\x00\x01\x67"))  # The SPS first.
+
     # The synthetic-stream tests above also run here on the real video.
     def camera(self, flv=None, **kwargs):
         return super().camera(flv or self.flv, **kwargs)

@@ -17,7 +17,9 @@ The MCP button in the Device tab shows the client configuration that `GET /mcp/i
 
 ## Several printers
 
-The slicer starts one bridge, on port 18988, for the printer the Device tab shows. That main bridge reads the slicer's printer list (`list_printers`, every Anycubic printer preset with a print host) at start and every 30 seconds. It runs a satellite bridge for each other printer: the same script, on the next free port from 18989, with `ORCAMARTELO_MAIN_BRIDGE` set. A satellite is connected to its printer as the main bridge is to its own, so every printer's state and camera are live at once.
+The slicer starts one bridge, on port 18988, for the printer the Device tab shows. That main bridge reads the slicer's printer list (`list_printers`, every Anycubic printer preset with a print host) at start and every 30 seconds. It runs a satellite bridge for each other printer: the same script, with `ORCAMARTELO_MAIN_BRIDGE` set.
+
+Each printer has a port of its own from 18989, kept by address in `bridge_ports.json` in the data folder, so its URLs do not change with the printer the Device tab shows or between sessions. A satellite listens on its printer's port; the main bridge listens on 18988 and on its printer's port. A satellite is connected to its printer as the main bridge is to its own, so every printer's state and camera are live at once.
 
 - **Tools.** Each printer tool takes an optional `printer`, a name or address from `list_printers`. The main bridge runs a tool for its own printer and forwards any other to that printer's satellite as an MCP call. Slicer tools take no printer.
 - **The list.** `list_printers` gives each printer its state, print, progress and temperatures, and its camera: a stream URL for video players (the satellite's `/camera`, in Direct mode when the printer uses it, or the printer's custom camera), a picture URL, and the snapshot tool to call. The picture URL, `/snapshot.jpg` on each bridge, answers a JPEG of the camera taken as `get_camera_snapshot` takes it, so a program that reads pictures but cannot decode FLV/H.264 still sees every camera.
@@ -38,7 +40,7 @@ The kinds are:
 
 - **`camera_snapshot`:** a JPEG frame of the printer's camera. `get_camera_snapshot` returns it as image content and also saves it under `camera_snapshots/` in the data folder (the newest 30), giving the path, so a client can hand the file to a model that reads images. The slicer passes its data folder to the bridge as `ORCAMARTELO_DATA_DIR`.
   - An MJPEG camera (a custom URL) is read by the bridge directly, without the slicer. Another custom URL that is not HTTP, such as RTSP, is decoded by the slicer from that URL, since `/camera` relays only HTTP.
-  - The printer's own camera streams H.264 in FLV, which the bundled Python cannot decode. The slicer takes this picture with the FFmpeg it already links for the camera view. It decodes a frame of the bridge's `/camera` proxy on a worker thread and scales it to at most 1280 px wide.
+  - The printer's own camera streams H.264 in FLV, which the bundled Python cannot decode. The slicer takes this picture with the FFmpeg it already links for the camera view. That FFmpeg is built without the FLV demuxer, so the bridge serves the same camera at `/camera.h264` as a raw H.264 (Annex B) stream, rewriting each FLV video tag as it passes. The slicer decodes a frame of it on a worker thread and scales it to at most 1280 px wide.
   - When the shared stream gives no frame, the picture is read from the direct stream (`/camera?direct=1`), and the bridge saves that with the printer's camera settings, so its later pictures go there first. A printer the Device tab plays in Direct mode starts there.
 - **`confirm`:** a yes/no dialog in OrcaMartelo.
 - **Printers:** `list_printers` and `select_printer`.

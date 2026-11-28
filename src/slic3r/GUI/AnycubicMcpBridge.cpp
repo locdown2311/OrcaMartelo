@@ -94,7 +94,9 @@ std::string capture_video_frame_jpeg(const std::string &url, int max_width, std:
     av_dict_set(&options, "analyzeduration", "2000000", 0);
     av_dict_set(&options, "rw_timeout", "25000000", 0);
     av_dict_set(&options, "timeout", "25000000", 0);
-    const int opened = avformat_open_input(&format, url.c_str(), nullptr, &options); // Frees format on failure.
+    // The bridge serves its camera as raw H.264 for these pictures: FFmpeg is built without the FLV demuxer.
+    const AVInputFormat *input = url.find("/camera.h264") != std::string::npos ? av_find_input_format("h264") : nullptr;
+    const int opened = avformat_open_input(&format, url.c_str(), input, &options); // Frees format on failure.
     av_dict_free(&options);
 
     wxImage image;

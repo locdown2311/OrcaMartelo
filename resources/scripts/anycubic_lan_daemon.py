@@ -988,7 +988,8 @@ def capture_camera_jpeg():
         raise ValueError(f"Could not read a picture from the camera at {custom}")
     if not telemetry.get("connected") and not custom:
         raise ValueError("The printer is not connected")
-    shared = f"http://127.0.0.1:{HTTP_PORT}/camera"
+    # The slicer's FFmpeg reads raw H.264, which /camera.h264 turns the FLV camera into.
+    shared = f"http://127.0.0.1:{HTTP_PORT}/camera.h264"
     direct = shared + "?direct=1"
     if custom:
         # Any other custom camera is read as it is set: /camera relays only HTTP streams.
@@ -999,12 +1000,12 @@ def capture_camera_jpeg():
         # A camera the shared stream does not suit, such as the Kobra X's, is read directly; the
         # printer remembers it, so later pictures go there first.
         urls = [shared, direct]
-    answer, error = None, None
+    answer, errors = None, []
     for url in urls:
         try:
             answer = slicer_call("camera_snapshot", {"url": url}, SNAPSHOT_TIMEOUT)
         except ValueError as e:
-            error = e
+            errors.append(f"{'direct stream' if url == direct else 'shared stream' if url == shared else url}: {e}")
             continue
         if url == direct and not telemetry.get("snapshot_direct"):
             telemetry["snapshot_direct"] = True
@@ -1016,7 +1017,7 @@ def capture_camera_jpeg():
         data = _jpeg_from_stream(mjpeg.replace("action=stream", "action=snapshot")) if mjpeg else None
         if data:
             return data
-        raise error
+        raise ValueError("No picture from the camera. " + "; ".join(errors))
     try:
         data = base64.b64decode(answer.get("jpeg_base64", ""), validate=True)
     except ValueError:
@@ -1573,7 +1574,7 @@ class McpBackend:
             item = {"name": printer.get("name"), "model": printer.get("model"), "address": host,
                     "shown_in_device_tab": host == PRINTER_IP, "selected_in_slicer": bool(printer.get("selected_in_slicer"))}
             if host == PRINTER_IP:
-                port, status, bridge = HTTP_PORT, self.print_status(), public_telemetry()
+                port, status, bridge = stable_port(host), self.print_status(), public_telemetry()
             else:
                 port = self._satellite_port(host)
                 entry = {"port": port}
@@ -2500,6 +2501,72 @@ class _RelayClient:
             self.closed = True
 
 
+class FlvToAnnexB:
+    """Turns an FLV stream of H.264 video into an H.264 Annex B stream. The slicer's FFmpeg, which takes
+    the camera pictures, is built without the FLV demuxer but with the raw H.264 one."""
+
+    START = b"\x00\x00\x00\x01"
+
+    def __init__(self):
+        self.buffer = bytearray()
+        self.header_done = False
+        self.length_size = 4
+
+    def feed(self, data):
+        self.buffer += data
+        out = bytearray()
+        if not self.header_done:
+            if len(self.buffer) < 9:
+                return b""
+            if bytes(self.buffer[:3]) != b"FLV":
+                raise ValueError("the camera stream is not FLV")
+            skip = int.from_bytes(self.buffer[5:9], "big") + 4
+            if len(self.buffer) < skip:
+                return b""
+            del self.buffer[:skip]
+            self.header_done = True
+        while len(self.buffer) >= 11:
+            size = int.from_bytes(self.buffer[1:4], "big")
+            if len(self.buffer) < 11 + size + 4:
+                break
+            tag_type = self.buffer[0] & 0x1F
+            body = bytes(self.buffer[11:11 + size])
+            del self.buffer[:11 + size + 4]
+            if tag_type != 9 or len(body) < 5 or body[0] & 0x0F != 7:  # Only H.264 video.
+                continue
+            if body[1] == 0:
+                out += self._sequence_header(body[5:])
+            elif body[1] == 1:
+                out += self._nal_units(body[5:])
+        return bytes(out)
+
+    def _sequence_header(self, record):
+        """The SPS and PPS of an AVCDecoderConfigurationRecord."""
+        if len(record) < 7:
+            return b""
+        self.length_size = (record[4] & 0x03) + 1
+        out, pos = bytearray(), 5
+        for count_mask in (0x1F, 0xFF):
+            if pos >= len(record):
+                break
+            count = record[pos] & count_mask
+            pos += 1
+            for _ in range(count):
+                length = int.from_bytes(record[pos:pos + 2], "big")
+                out += self.START + record[pos + 2:pos + 2 + length]
+                pos += 2 + length
+        return bytes(out)
+
+    def _nal_units(self, payload):
+        out, pos, size = bytearray(), 0, self.length_size
+        while pos + size <= len(payload):
+            length = int.from_bytes(payload[pos:pos + size], "big")
+            pos += size
+            out += self.START + payload[pos:pos + length]
+            pos += length
+        return bytes(out)
+
+
 class FlvRelay:
     def __init__(self, url_fn, open_fn=None):
         self.url_fn = url_fn
@@ -3343,12 +3410,14 @@ class BridgeServer(BaseHTTPRequestHandler):
         upstream_url = param_url or custom_url
         if upstream_url and not upstream_url.startswith("http"):
             upstream_url = ""
+        # /camera.h264 is the same camera as raw H.264, for the slicer's camera pictures.
+        to_h264 = FlvToAnnexB() if urllib.parse.urlparse(self.path).path == "/camera.h264" else None
 
         if not upstream_url and query_params.get("direct", [""])[0] == "1":
             # The printer's own camera on a connection of this viewer alone, as before the
             # shared stream: a fallback for a camera the shared stream does not suit.
             send_video_command("startCapture")
-            if not self._serve_direct_camera(native_camera_url(), attempts=int(FLV_START_TIMEOUT / 0.7)):
+            if not self._serve_direct_camera(native_camera_url(), attempts=int(FLV_START_TIMEOUT / 0.7), to_h264=to_h264):
                 self._send_camera_error("Failed to connect to the printer camera at " + native_camera_url())
             return
 
@@ -3363,12 +3432,12 @@ class BridgeServer(BaseHTTPRequestHandler):
                 self._send_camera_error(f"Failed to start the printer camera: {e}")
                 return
             try:
-                self._send_stream_headers("video/x-flv")
+                self._send_stream_headers("video/h264" if to_h264 else "video/x-flv")
                 while True:
                     data = camera_relay.read(client)
                     if data is None:
                         break
-                    self.wfile.write(data)
+                    self.wfile.write(to_h264.feed(data) if to_h264 else data)
             except (BrokenPipeError, ConnectionResetError, socket.error):
                 pass
             except Exception as e:
@@ -3377,10 +3446,10 @@ class BridgeServer(BaseHTTPRequestHandler):
                 camera_relay.detach(client)
             return
 
-        if not self._serve_direct_camera(upstream_url):
+        if not self._serve_direct_camera(upstream_url, to_h264=to_h264):
             self._send_camera_error("Failed to connect to the camera stream at " + upstream_url)
 
-    def _serve_direct_camera(self, url, attempts=3):
+    def _serve_direct_camera(self, url, attempts=3, to_h264=None):
         """Relay a camera (a custom MJPEG one, or the native one in Direct mode) to this viewer
         alone. Returns False when it does not answer."""
         resp = None
@@ -3407,13 +3476,13 @@ class BridgeServer(BaseHTTPRequestHandler):
         if resp is None:
             return False
         try:
-            self._send_stream_headers(resp.headers.get("Content-Type", "video/x-flv"))
+            self._send_stream_headers("video/h264" if to_h264 else resp.headers.get("Content-Type", "video/x-flv"))
             with resp:
                 while True:
                     chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(16384)
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
+                    self.wfile.write(to_h264.feed(chunk) if to_h264 else chunk)
         except (BrokenPipeError, ConnectionResetError, socket.error):
             pass
         except Exception as e:
@@ -3634,6 +3703,8 @@ class BridgeServer(BaseHTTPRequestHandler):
                     pass
             if server_instance:
                 threading.Thread(target=server_instance.shutdown, daemon=True).start()
+            if extra_server:
+                threading.Thread(target=extra_server.shutdown, daemon=True).start()
         elif self.path.startswith("/control"):
             result = perform_control(data)
         elif self.path.endswith("/mach_mqtt/publish"):
@@ -3707,14 +3778,52 @@ def _bare_host(host):
     return str(host or "").strip().split("://")[-1].split("/")[0].split(":")[0]
 
 
-def _free_port(taken):
+BRIDGE_PORTS_FILE = os.path.join(DATA_DIR, "bridge_ports.json")
+extra_server = None
+
+
+def stable_port(host):
+    """The port a printer's bridge answers on in every session, whichever printer the Device tab shows."""
+    try:
+        with open(BRIDGE_PORTS_FILE, "r", encoding="utf-8") as f:
+            ports = json.load(f)
+        ports = ports if isinstance(ports, dict) else {}
+    except (OSError, ValueError):
+        ports = {}
+    if _as_int(ports.get(host), 0) >= SATELLITE_FIRST_PORT:
+        return _as_int(ports[host])
+    used = {_as_int(p, 0) for p in ports.values()}
     port = SATELLITE_FIRST_PORT
-    while True:
-        if port not in taken:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                if probe.connect_ex(("127.0.0.1", port)) != 0:
-                    return port
+    while port in used:
         port += 1
+    ports[host] = port
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(BRIDGE_PORTS_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(ports, f, indent=1)
+        os.replace(BRIDGE_PORTS_FILE + ".tmp", BRIDGE_PORTS_FILE)
+    except OSError as e:
+        print(f"[Bridge] Could not save the bridge ports: {e}")
+    return port
+
+
+def serve_own_port(port):
+    """The main bridge also answers on its printer's own port, so each printer keeps one address. A
+    satellite of the previous main bridge may still hold it for a few seconds."""
+    global extra_server
+    for _ in range(60):
+        if shutdown_event.is_set():
+            return
+        try:
+            extra_server = ThreadingHTTPServer(("127.0.0.1", port), BridgeServer)
+        except OSError:
+            time.sleep(1)
+            continue
+        print(f"[Bridge] Also answering on http://127.0.0.1:{port}")
+        extra_server.serve_forever()
+        extra_server.server_close()
+        return
+    print(f"[Bridge] Port {port} stayed busy; this printer answers only on {HTTP_PORT}")
 
 
 def _start_satellite(host, name, port):
@@ -3765,7 +3874,7 @@ def sync_satellites(printers):
             if entry and entry["process"].poll() is None:
                 entry["name"] = name
                 continue
-            port = entry["port"] if entry else _free_port({e["port"] for e in satellites.values()})
+            port = stable_port(host)
             try:
                 satellites[host] = {"name": name, "port": port, "process": _start_satellite(host, name, port)}
             except OSError as e:
@@ -3867,6 +3976,8 @@ if __name__ == "__main__":
     t1 = threading.Thread(target=mqtt_worker, daemon=True)
     t1.start()
     threading.Thread(target=main_bridge_watch if IS_SATELLITE else satellite_manager, daemon=True).start()
+    if not IS_SATELLITE:
+        threading.Thread(target=serve_own_port, args=(stable_port(PRINTER_IP),), daemon=True).start()
     try:
         run_server()
     finally:
