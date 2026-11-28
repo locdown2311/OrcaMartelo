@@ -81,8 +81,8 @@ TOOLS = [
           "every printer tool acts on."),
     _tool("list_printers", "List printers",
           "Every Anycubic printer set up in OrcaMartelo: name, model, address, connection, state, the current print and "
-          "its progress, temperatures, and camera URLs: a live stream any player or program on this computer can open, "
-          "and the picture tool to call. The printer the Device tab shows is marked; printer tools act on it when "
+          "its progress, temperatures, and camera URLs: a live stream for video players (FLV/H.264 or MJPEG), a picture "
+          "URL that answers a JPEG of the camera now to any program on this computer, and the picture tool to call. The printer the Device tab shows is marked; printer tools act on it when "
           "their printer argument is left out."),
     _tool("select_printer", "Show printer in the Device tab",
           "Make another printer from list_printers the one OrcaMartelo's Device tab shows and the printer tools act on "

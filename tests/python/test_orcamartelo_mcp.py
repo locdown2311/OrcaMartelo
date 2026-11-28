@@ -780,6 +780,22 @@ class HttpTests(unittest.TestCase):
         data = body["result"]["structuredContent"]
         self.assertEqual((data["state"], data["job"], data["progress_percent"], data["layer"]), ("printing", "cube.gcode", 40, 4))
 
+    def test_the_picture_url_answers_a_jpeg_of_the_camera(self):
+        with mock.patch.object(daemon, "capture_camera_jpeg", lambda: JPEG):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            connection.request("GET", "/snapshot.jpg")
+            response = connection.getresponse()
+            self.assertEqual((response.status, response.getheader("Content-Type"), response.read()), (200, "image/jpeg", JPEG))
+            connection.close()
+
+    def test_the_picture_url_says_why_there_is_no_picture(self):
+        with mock.patch.object(daemon, "capture_camera_jpeg", side_effect=ValueError("The printer is not connected")):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            connection.request("GET", "/snapshot.jpg")
+            response = connection.getresponse()
+            self.assertEqual((response.status, response.read()), (503, b"The printer is not connected"))
+            connection.close()
+
     def test_a_notification_is_accepted_without_a_body(self):
         status, body = self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.assertEqual((status, body), (202, None))

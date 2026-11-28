@@ -1587,7 +1587,7 @@ class McpBackend:
                 item.update({"connected": False, "state": "bridge starting" if port else "no bridge"})
             if port:
                 item["camera"] = dict(camera_urls(port, bridge),
-                                      picture=f"get_camera_snapshot with printer \"{printer.get('name')}\"")
+                                      tool=f"get_camera_snapshot with printer \"{printer.get('name')}\"")
             result.append(item)
         return {"printers": result}
 
@@ -3420,6 +3420,28 @@ class BridgeServer(BaseHTTPRequestHandler):
             print(f"[Bridge] Camera proxy exception: {e}")
         return True
 
+    def serve_snapshot(self):
+        """A JPEG of the camera now, for programs that read pictures but not video: FLV is decoded here."""
+        if not self.authorized():
+            return self.require_authorized()
+        try:
+            data = capture_camera_jpeg()
+        except ValueError as e:
+            body = str(e).encode("utf-8", errors="replace")
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(data)
+
     def authorized(self):
         token = self.headers.get("X-OrcaCubic-Token", "")
         if not token:
@@ -3466,6 +3488,8 @@ class BridgeServer(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"status": "ok", "ip": PRINTER_IP}).encode("utf-8"))
         elif self.path.startswith("/camera"):
             self.serve_camera()
+        elif urllib.parse.urlparse(self.path).path == "/snapshot.jpg":
+            self.serve_snapshot()
         elif not self.require_authorized():
             return
         elif self.path.startswith("/status/camera"):
@@ -3822,7 +3846,8 @@ def camera_urls(port, status):
     custom = (status or {}).get("custom_camera_url") or ""
     direct = (status or {}).get("camera_mode") == "direct" or bool((status or {}).get("snapshot_direct"))
     stream = custom if custom else f"http://127.0.0.1:{port}/camera" + ("?direct=1" if direct else "")
-    return {"stream": stream, "kind": "MJPEG" if _is_mjpeg_url(stream) else "FLV (H.264)" if not custom else "custom"}
+    return {"stream": stream, "kind": "MJPEG" if _is_mjpeg_url(stream) else "FLV (H.264)" if not custom else "custom",
+            "picture": f"http://127.0.0.1:{port}/snapshot.jpg"}
 
 
 def run_server():
