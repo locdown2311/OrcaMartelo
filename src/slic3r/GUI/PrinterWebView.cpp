@@ -279,6 +279,11 @@ bool PrinterWebView::Show(bool show)
         //ORCA: m_url_deferred will be cleared on load success
         //m_url_deferred.clear();
     }
+    // A hidden notebook page does not change the page's document.hidden on every backend, so the
+    // page is told: the Anycubic workbench pauses its camera player while the tab is hidden.
+    if (m_browser != nullptr)
+        WebView::RunScript(m_browser, wxString::Format("window.orcaSetPageVisible && window.orcaSetPageVisible(%s);",
+                                                       show ? "true" : "false"));
     return wxPanel::Show(show);
 }
 

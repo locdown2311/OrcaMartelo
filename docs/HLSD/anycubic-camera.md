@@ -42,6 +42,10 @@ The player in `resources/web/anycubic/workbench.html` uses flv.js for FLV and an
 
 Retries back off from 1 to 10 seconds. The player shows Live only once frames are decoded. It skips ahead when it falls more than `CAM_MAX_LATENCY_S` behind the newest buffered frame.
 
+After `CAM_MAX_RETRIES` failed attempts in a row the player stops and waits for the user to start it again. Each attempt builds and tears down a hardware video decoder, and on some GPU drivers endless attempts made the whole screen flicker.
+
+The player also pauses while the Device tab or the window is hidden, and starts again when it is shown. A hidden notebook page does not change `document.hidden` on every backend, so `PrinterWebView::Show` calls the page's `orcaSetPageVisible`. Pausing closes only the page's player: it sends no `stop_capture`, and the bridge keeps serving `/camera.h264` and `/snapshot.jpg` to the AI tools.
+
 ## The bridge process
 
 The camera, the notifications and MCP all depend on the bridge process. The slicer starts it when an Anycubic printer is selected, and a watchdog in `AnycubicLink.cpp` checks every five seconds that it still runs. If the process has ended and no other OrcaMartelo window serves the same printer, the watchdog starts it again.

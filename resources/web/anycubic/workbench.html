@@ -2279,6 +2279,12 @@
         let camReconnectTimer = null;
         let camWatchdogTimer = null;
         let camRetries = 0;
+        // A camera that keeps failing stops retrying: each attempt builds and tears down a video
+        // decoder, and on some GPU drivers that churn makes the whole screen flicker.
+        const CAM_MAX_RETRIES = 6;
+        // Paused while the Device tab or the window is hidden; resumed when it is shown again.
+        // Only the player here pauses: the bridge keeps serving the camera to the AI tools.
+        let camPausedHidden = false;
         let camLastFrames = 0;
         let camLastProgress = 0;
         // An MJPEG camera the bridge found on the printer when the native one failed (Auto mode).
@@ -2341,6 +2347,12 @@
             isCameraStreaming = false;
             destroyCameraPlayers();
             camRetries += 1;
+            if (camRetries > CAM_MAX_RETRIES) {
+                userStoppedCamera = true;
+                clearCameraTimers();
+                setCameraUi("stopped", "The camera does not answer. Press Start Stream to try again.");
+                return;
+            }
             const delay = Math.min(10000, 1000 * Math.pow(2, Math.min(camRetries - 1, 4)));
             setCameraUi("reconnecting", `Camera connection lost. Reconnecting (attempt ${camRetries})...`);
             showCameraProblem(camRetries);
@@ -2414,7 +2426,27 @@
             initCameraStream(cameraUrlForSettings());
         }
 
+        // Called by OrcaMartelo when the Device tab is shown or hidden, and on the page's own
+        // visibility change (window minimized).
+        function setCameraPageVisible(visible) {
+            if (!visible) {
+                if (userStoppedCamera) return;
+                camPausedHidden = true;
+                userStoppedCamera = true;
+                isCameraStreaming = false;
+                clearCameraTimers();
+                destroyCameraPlayers();
+                setCameraUi("connecting", "Camera paused while the Device tab is hidden.");
+            } else if (camPausedHidden) {
+                camPausedHidden = false;
+                startCameraStream();
+            }
+        }
+        window.orcaSetPageVisible = setCameraPageVisible;
+        document.addEventListener("visibilitychange", () => setCameraPageVisible(!document.hidden));
+
         async function stopCameraStream() {
+            camPausedHidden = false;
             userStoppedCamera = true;
             isCameraStreaming = false;
             clearCameraTimers();
