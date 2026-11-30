@@ -470,7 +470,9 @@ public:
 
     std::vector<int> get_used_tpu_filaments(const std::vector<int> &used_filaments);
     // Orca: update selected filament and print
-    void           update_selections(AppConfig &config);
+    // keep_project_filaments: select only the printer's remembered process and keep the project's
+    // filaments, colors and flush volumes (incompatible filaments are still replaced).
+    void           update_selections(AppConfig &config, bool keep_project_filaments = false);
     void set_calibrate_printer(std::string name);
 
     void set_is_validation_mode(bool mode) { validation_mode = mode; }

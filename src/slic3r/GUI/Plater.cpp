@@ -13423,7 +13423,8 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
             });
 
 
-            if (old_preset_name != preset_name && wxGetApp().app_config->get("auto_calculate_flush") == "all") {
+            if (old_preset_name != preset_name && wxGetApp().app_config->get("auto_calculate_flush") == "all"
+                && !q->keep_project_filaments_on_printer_change()) {
                 wxGetApp().plater()->sidebar().auto_calc_flushing_volumes(-1);
             }
 
@@ -22445,6 +22446,11 @@ void Plater::set_bed_shape() const
 void Plater::set_bed_shape(const Pointfs& shape, const Pointfs& exclude_area, const Pointfs& wrapping_exclude_area, const double printable_height, std::vector<Pointfs> extruder_areas, std::vector<double> extruder_heights, const std::string& custom_texture, const std::string& custom_model, bool force_as_custom) const
 {
     p->set_bed_shape(make_counter_clockwise(shape), exclude_area, wrapping_exclude_area, printable_height, extruder_areas, extruder_heights, custom_texture, custom_model, force_as_custom);
+}
+
+bool Plater::keep_project_filaments_on_printer_change() const
+{
+    return wxGetApp().app_config->get_bool("keep_project_filaments_on_printer_change") && !p->model.objects.empty();
 }
 
 void Plater::force_filament_colors_update()

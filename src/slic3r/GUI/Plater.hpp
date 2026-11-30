@@ -1098,6 +1098,9 @@ public:
     void              reset_check_status() { m_check_status = 0; }
 
     bool is_loading_project() const { return m_loading_project; }
+    // The user keeps the project's filaments, colors and flush volumes when switching printer,
+    // and objects are on the plate.
+    bool keep_project_filaments_on_printer_change() const;
 
     void mark_plate_toolbar_image_dirty();
     bool is_plate_toolbar_image_dirty() const;

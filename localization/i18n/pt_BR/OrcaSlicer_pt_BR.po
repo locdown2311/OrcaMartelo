@@ -39999,3 +39999,11 @@ msgstr "Permitir?"
 # AI Translated
 msgid "AI assistant request"
 msgstr "Pedido do assistente de IA"
+
+# AI Translated
+msgid "Keep the project's filaments when switching printer"
+msgstr "Manter os filamentos do projeto ao trocar de impressora"
+
+# AI Translated
+msgid "If enabled, switching printer while objects are on the plate keeps the project's filaments, colors and flush volumes. A filament the new printer cannot use is replaced by a compatible one of the same type."
+msgstr "Se ativado, trocar de impressora com objetos na mesa mantém os filamentos, as cores e os volumes de purga do projeto. Um filamento que a nova impressora não pode usar é substituído por um compatível do mesmo tipo."

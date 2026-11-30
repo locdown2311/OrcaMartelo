@@ -1800,6 +1800,12 @@ void PreferencesDialog::create_items()
     auto item_remember_printer = create_item_checkbox(_L("Remember printer configuration"), _L("If enabled, Orca will remember and switch filament/process configuration for each printer automatically."), "remember_printer_config");
     g_sizer->Add(item_remember_printer);
 
+    auto item_keep_project_filaments = create_item_checkbox(_L("Keep the project's filaments when switching printer"),
+        _L("If enabled, switching printer while objects are on the plate keeps the project's filaments, colors and flush volumes. "
+           "A filament the new printer cannot use is replaced by a compatible one of the same type."),
+        "keep_project_filaments_on_printer_change");
+    g_sizer->Add(item_keep_project_filaments);
+
     auto item_filament_preset_grouping = create_item_combobox(_L("Group user filament presets"), _L("Group user filament presets based on selection"),
         "group_filament_presets", {_L("All"), _L("None"), _L("By type"), _L("By vendor")}, [](wxString value) {wxGetApp().plater()->sidebar().update_presets(Preset::TYPE_FILAMENT);});
     g_sizer->Add(item_filament_preset_grouping);
