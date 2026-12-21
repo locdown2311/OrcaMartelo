@@ -27,7 +27,7 @@ struct AnycubicMaterialSlot;
 //   GET  /server/info                      -- connection test, reads klippy_state
 //   POST /server/files/upload (multipart)  -- upload gcode (form fields: file, root, print,
 //                                             plateindex)
-//   POST /printer/print/start (json)       -- {"filename":"<name>.gcode"} starts print
+//   POST /printer/print/start (json)       -- filename and optional 1-based plateindex for 3MF
 //   GET  /server/mmu-ace                   -- Rinkhals (Anycubic Kobra) only: ACE slots
 //   POST /printer/gcode/script (json)      -- MMU_TTG_MAP before a Rinkhals ACE print
 //
@@ -68,7 +68,7 @@ protected:
 
     void set_auth(Http &http) const;
     std::string make_url(const std::string &path) const;
-    bool start_print(wxString &error_msg, const std::string &filename) const;
+    bool start_print(wxString &error_msg, const std::string &filename, const std::string &plateindex) const;
     bool run_gcode(wxString &error_msg, const std::string &script) const;
 };
 

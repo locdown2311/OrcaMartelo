@@ -9,6 +9,7 @@ on:
      - v2.5.0-beta-custom
      - v2.5.2-custom
      - v2.5.3-custom
+     - v2.5.4-custom
     paths:
      - 'deps/**'
      - 'deps_src/**'
@@ -32,6 +33,7 @@ on:
      - v2.5.0-beta-custom
      - v2.5.2-custom
      - v2.5.3-custom
+     - v2.5.4-custom
     paths:
      - 'deps/**'
      - 'deps_src/**'
