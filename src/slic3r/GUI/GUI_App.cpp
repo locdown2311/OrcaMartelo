@@ -6930,7 +6930,8 @@ void GUI_App::check_new_version_sf(bool show_tips, int by_user)
         .on_complete([this, state, by_user, check_stable_only, current_version](std::string body, unsigned http_status) {
             if (http_status == 200) {
                 boost::trim(body);
-                state->upstream_result = parse_releases_json(body, check_stable_only, current_version);
+                // This build already contains the OrcaSlicer release it is numbered after.
+                state->upstream_result = parse_releases_json(body, check_stable_only, current_version.without_build_number());
             }
             bool dispatch = false;
             {

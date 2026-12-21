@@ -30,3 +30,13 @@ TEST_CASE("A dev build ranks above its alpha and beta and below its release", "[
 TEST_CASE("Two dev builds of the same version are equal", "[Semver]") {
     CHECK(Semver("2.5.0-dev") == Semver("2.5.0-dev"));
 }
+
+TEST_CASE("An OrcaMartelo build is up to date with the OrcaSlicer release it is based on", "[Semver]") {
+    const Semver build("2.5.4-build00123");
+    CHECK(build < Semver("2.5.4-build00124"));
+    CHECK(build.without_build_number() == Semver("2.5.4"));
+    CHECK(build.without_build_number() < Semver("2.5.5"));
+    // Only the build number is dropped: a prerelease is still older than its release.
+    CHECK(Semver("2.5.0-alpha00123").without_build_number() < Semver("2.5.0"));
+    CHECK(Semver("2.5.4").without_build_number() == Semver("2.5.4"));
+}

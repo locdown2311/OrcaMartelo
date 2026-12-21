@@ -111,6 +111,16 @@ public:
 	const char*	prerelease() const { return ver.prerelease; }
 	const char*	metadata() 	 const { return ver.metadata; }
 	
+	// OrcaMartelo: CI stamps every build of a release as "2.5.4-build00123", which semver ranks below "2.5.4".
+	// Returns the OrcaSlicer version such a build is based on; any other version is returned as it is.
+	Semver without_build_number() const
+	{
+		Semver out(*this);
+		if (ver.prerelease != nullptr && std::strncmp(ver.prerelease, "build", 5) == 0)
+			out.set_prerelease(static_cast<const char *>(nullptr));
+		return out;
+	}
+
 	// Setters
 	void set_maj(int maj) { ver.major = maj; }
 	void set_min(int min) { ver.minor = min; }
